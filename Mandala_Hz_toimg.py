@@ -48,6 +48,9 @@ EXPORT_DIRECTORY_NAME = "FractalS0ul"  # subfolder of the pictures folder
 WINDOWS_PICTURES_FOLDER_ID = "33E28130-4E1E-4676-835A-98395C3BC3BB"  # FOLDERID_Pictures
 SCENE_TRANSITION_SECONDS = 1.0
 LFO_RATE_HZ = 0.1
+EXPORT_FPS = 30  # frame rate of exported videos; the preview aims at it too
+TIME_STEP_PER_FRAME_AND_SPEED = 0.0015  # animation time per export frame and unit of speed
+PREVIEW_MIN_DELAY_MS = 1  # shortest wait between preview frames, keeps Tk responsive
 LFO_PHASES = {
     "zoom": 0.0,
     "speed": 2.0 * math.pi / 3.0,
@@ -232,6 +235,8 @@ class CUDAPerlinMandalaStudio:
         self.time_step = 0.0
         self.lfo_start_time = time.monotonic()
         self.is_recording = False
+        # monotonic time of the last preview frame; None restarts the preview clock
+        self.preview_frame_time = None
         self.active_engine = 0
         self.engine_settings = {}
         self.transition_state = None
@@ -2146,13 +2151,45 @@ class CUDAPerlinMandalaStudio:
             / 255.0
         )
 
+    def set_recording(self, recording):
+        """Mark an export as running or finished and pause the preview clock.
+
+        The preview does not render while an export blocks the main loop, so
+        the next preview frame restarts its clock instead of jumping ahead by
+        the export's duration.
+        """
+        self.is_recording = recording
+        self.preview_frame_time = None
+
+    def advance_preview_time(self, speed):
+        """Advance the preview animation by the wall-clock time since the last frame.
+
+        One frame time of an export (1/EXPORT_FPS s) advances the animation
+        by speed * TIME_STEP_PER_FRAME_AND_SPEED, as in the exports, so the
+        preview runs at export speed however fast it renders. The first frame
+        after a start or an export advances by one export frame.
+        """
+        now = time.monotonic()
+        if self.preview_frame_time is None:
+            elapsed_frames = 1.0
+        else:
+            elapsed_frames = (now - self.preview_frame_time) * EXPORT_FPS
+        self.preview_frame_time = now
+        self.time_step += speed * TIME_STEP_PER_FRAME_AND_SPEED * elapsed_frames
+
     def update_loop(self):
+        """Render one preview frame and schedule the next one.
+
+        The next frame is due one export frame time after this one started,
+        so rendering time is not added on top of the frame interval.
+        """
+        frame_start = time.monotonic()
         if not self.is_recording:
-            lfo_time = time.monotonic() - self.lfo_start_time
+            lfo_time = frame_start - self.lfo_start_time
             self.save_active_engine_settings()
             audio_reactivity = self.get_preview_audio_reactivity(lfo_time)
             speed = self.get_active_engine_parameters(lfo_time)["speed"]
-            self.time_step += speed * 0.0015
+            self.advance_preview_time(speed)
             frame = self.render_cuda_frame(
                 self.preview_grids,
                 self.time_step,
@@ -2172,7 +2209,10 @@ class CUDAPerlinMandalaStudio:
             self.tk_img = ImageTk.PhotoImage(image=preview_image)
             self.canvas.itemconfig(self.canvas_img_id, image=self.tk_img)
 
-        self.root.after(33, self.update_loop)
+        frame_ms = 1000.0 / EXPORT_FPS
+        render_ms = (time.monotonic() - frame_start) * 1000.0
+        delay_ms = max(PREVIEW_MIN_DELAY_MS, round(frame_ms - render_ms))
+        self.root.after(delay_ms, self.update_loop)
 
     def choose_export_directory(self):
         """Let the user pick the export folder for the rest of this session."""
@@ -2223,7 +2263,7 @@ class CUDAPerlinMandalaStudio:
     def take_picture(self):
         export_format = self.export_format
         rec_w, rec_h = self.get_export_dimensions(export_format)
-        self.is_recording = True
+        self.set_recording(True)
         self.take_picture_button.configure(
             text="Rendering picture...",
             bg="#555555",
@@ -2258,7 +2298,7 @@ class CUDAPerlinMandalaStudio:
                 bg="#3399ff",
             )
             self.set_export_controls_enabled(True)
-            self.is_recording = False
+            self.set_recording(False)
 
     def set_export_controls_enabled(self, enabled):
         if not enabled and self.audio_playback_started_at is not None:
@@ -2320,7 +2360,7 @@ class CUDAPerlinMandalaStudio:
 
         export_format = self.export_format
         rec_w, rec_h = self.get_export_dimensions(export_format)
-        self.is_recording = True
+        self.set_recording(True)
         for button in self.export_buttons:
             button.configure(
                 text=f"Rendering {duration_seconds}s...",
@@ -2331,7 +2371,7 @@ class CUDAPerlinMandalaStudio:
 
         writer = None
         try:
-            fps = 30
+            fps = EXPORT_FPS
             total_frames = fps * duration_seconds
             grids = self.create_coordinate_grids(rec_w, rec_h)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -2355,7 +2395,7 @@ class CUDAPerlinMandalaStudio:
                 speed = self.get_active_engine_parameters(sim_lfo_time)[
                     "speed"
                 ]
-                sim_t += speed * 0.0015
+                sim_t += speed * TIME_STEP_PER_FRAME_AND_SPEED
                 sim_lfo_time += 1.0 / fps
 
             writer.close()
@@ -2377,7 +2417,7 @@ class CUDAPerlinMandalaStudio:
                     bg="#ff3366",
                 )
             self.set_export_controls_enabled(True)
-            self.is_recording = False
+            self.set_recording(False)
 
     def save_audio_video(self):
         if self.audio_file_path is None or self.audio_samples is None:
@@ -2406,7 +2446,7 @@ class CUDAPerlinMandalaStudio:
                     "Preset interval must be between 1 and 256 bars."
                 )
             seconds_per_bar = 4.0 * 60.0 / bpm
-            fps = 30
+            fps = EXPORT_FPS
             total_frames = math.ceil(self.audio_duration_seconds * fps)
             if total_frames <= 0:
                 raise ValueError("The selected audio is too short to render.")
@@ -2421,7 +2461,7 @@ class CUDAPerlinMandalaStudio:
         export_format = self.export_format
         rec_w, rec_h = self.get_export_dimensions(export_format)
         self.stop_audio()
-        self.is_recording = True
+        self.set_recording(True)
         self.audio_status_var.set(
             f"Rendering full track at {bpm} BPM..."
         )
@@ -2502,7 +2542,7 @@ class CUDAPerlinMandalaStudio:
                     speed = self.get_active_engine_parameters(sim_lfo_time)[
                         "speed"
                     ]
-                    sim_t += speed * 0.0015
+                    sim_t += speed * TIME_STEP_PER_FRAME_AND_SPEED
                     sim_lfo_time += 1.0 / fps
 
                 writer.close()
@@ -2596,7 +2636,7 @@ class CUDAPerlinMandalaStudio:
                 state="normal" if self.audio_file_path is not None else "disabled",
             )
             self.set_export_controls_enabled(True)
-            self.is_recording = False
+            self.set_recording(False)
 
 
 if __name__ == "__main__":
