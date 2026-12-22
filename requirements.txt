@@ -5,3 +5,4 @@ numpy
 pillow
 imageio
 imageio-ffmpeg
+moderngl

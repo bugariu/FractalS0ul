@@ -16,10 +16,14 @@ import imageio
 import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageTk
-import torch
-import torch.nn.functional as functional
 
-from fast_neural_style.neural_style.transformer_net import TransformerNet
+try:
+    import torch
+    from fast_neural_style.neural_style.transformer_net import TransformerNet
+except ModuleNotFoundError as error:
+    if error.name != "torch":
+        raise
+    torch = None  # optional: only the style scenes need it, see select_renderer
 
 try:
     import winsound
@@ -201,14 +205,10 @@ class CUDAPerlinMandalaStudio:
         self.root.title("CUDA Perlin & Mandala Studio")
         self.root.configure(bg="#141414")
 
-        # fall back to the cpu so the app also starts without a cuda gpu
-        if torch.cuda.is_available():
-            self.device = torch.device("cuda")
-            self.device_label = f"GPU Active: {torch.cuda.get_device_name(0)}"
-        else:
-            self.device = torch.device("cpu")
-            self.device_label = "CPU (no CUDA GPU found)"
-        self.style_models = self.load_style_models()
+        self.select_renderer()
+        self.style_models = (
+            self.load_style_models() if torch is not None else ()
+        )
 
         self.preview_w, self.preview_h = 1280, 720
         self.preview_grids = self.create_coordinate_grids(
@@ -652,6 +652,7 @@ class CUDAPerlinMandalaStudio:
             action_bar,
             text="Compare Styles on Scene",
             command=self.show_style_comparison,
+            state="normal" if torch is not None else "disabled",
             bg="#00a98f",
             fg="#ffffff",
             font=("Segoe UI", 9, "bold"),
@@ -718,6 +719,51 @@ class CUDAPerlinMandalaStudio:
         self.update_favorite_buttons()
         self.root.protocol("WM_DELETE_WINDOW", self.close_application)
         self.update_loop()
+
+    def select_renderer(self):
+        """Choose what renders the procedural scenes: CUDA, OpenGL or the CPU.
+
+        Sets `device` (PyTorch device, None without PyTorch), `opengl_renderer`
+        (None if PyTorch renders the procedural scenes) and `device_label`.
+        The style models always run on `device`.
+        Raises RuntimeError if neither OpenGL nor PyTorch is usable.
+        """
+        self.device = None
+        self.opengl_renderer = None
+        if torch is not None:
+            torch.set_grad_enabled(False)  # the app never trains a model
+            if torch.cuda.is_available():
+                self.device = torch.device("cuda")
+                self.device_label = (
+                    f"GPU Active: {torch.cuda.get_device_name(0)}"
+                )
+                return
+            self.device = torch.device("cpu")
+
+        try:
+            # imported here because moderngl is not needed with CUDA
+            from opengl_renderer import OpenGLRenderer
+
+            self.opengl_renderer = OpenGLRenderer()
+        except Exception as error:  # moderngl raises plain Exception
+            if torch is None:
+                raise RuntimeError(
+                    "FractalS0ul needs OpenGL 3.3 or PyTorch to render, "
+                    f"but PyTorch is not installed and OpenGL failed: {error}"
+                ) from error
+            print(f"OpenGL is not available: {error}", file=sys.stderr)
+            self.device_label = "CPU (no CUDA GPU or OpenGL 3.3 found)"
+            return
+        self.device_label = f"OpenGL: {self.opengl_renderer.device_name}"
+
+    def is_scene_available(self, scene):
+        """Return whether a scene can be rendered; style scenes need PyTorch."""
+        return scene < len(PROCEDURAL_SCENE_NAMES) or torch is not None
+
+    def release_gpu_cache(self):
+        """Give PyTorch's cached GPU memory back; does nothing without CUDA."""
+        if self.device is not None and self.device.type == "cuda":
+            torch.cuda.empty_cache()
 
     def load_style_models(self):
         model_dir = (
@@ -862,7 +908,7 @@ class CUDAPerlinMandalaStudio:
             for style_index, (scene_name, _, _) in enumerate(STYLE_SCENES)
         )
         del grids
-        torch.cuda.empty_cache()
+        self.release_gpu_cache()
 
         status.configure(
             text="Same input; each pretrained model rendered at full style strength"
@@ -1312,7 +1358,9 @@ class CUDAPerlinMandalaStudio:
                 text=label,
                 state=(
                     "normal"
-                    if preset is not None and not transitioning
+                    if preset is not None
+                    and self.is_scene_available(preset["scene"])
+                    and not transitioning
                     else "disabled"
                 ),
             )
@@ -1372,9 +1420,8 @@ class CUDAPerlinMandalaStudio:
             "start_time": lfo_time,
             "duration": transition_seconds,
             "start_parameters": source_parameters,
-            "dissolve_order": torch.rand(
-                (self.preview_h, self.preview_w),
-                device=self.device,
+            "dissolve_order": np.random.default_rng().random(
+                (self.preview_h, self.preview_w), dtype=np.float32
             ),
             "dissolve_masks": {},
         }
@@ -1394,7 +1441,12 @@ class CUDAPerlinMandalaStudio:
         for scene_index, button in enumerate(self.scene_buttons):
             selected = scene_index == self.active_engine
             button.configure(
-                state="disabled" if transitioning else "normal",
+                state=(
+                    "normal"
+                    if self.is_scene_available(scene_index)
+                    and not transitioning
+                    else "disabled"
+                ),
                 bg="#00a98f" if selected else "#d3d3d3",
                 fg="#ffffff" if selected else "#202020",
                 activebackground="#00c4a6" if selected else "#eeeeee",
@@ -1424,6 +1476,13 @@ class CUDAPerlinMandalaStudio:
         self.update_scene_buttons()
 
     def create_coordinate_grids(self, width, height):
+        """Return what render_engine_tensor needs to render at this size.
+
+        For PyTorch these are the x, y, radius and angle of every pixel. The
+        shaders compute them on their own, so with OpenGL it is only the size.
+        """
+        if self.opengl_renderer is not None:
+            return width, height
         aspect = width / height
         y_grid, x_grid = torch.meshgrid(
             torch.linspace(-1.0, 1.0, height, device=self.device),
@@ -1462,7 +1521,6 @@ class CUDAPerlinMandalaStudio:
         upper = n01 + fade_x * (n11 - n01)
         return lower + fade_y * (upper - lower)
 
-    @torch.no_grad()
     def render_cuda_frame(
         self,
         grids,
@@ -1482,7 +1540,7 @@ class CUDAPerlinMandalaStudio:
                 parameters,
                 audio_reactivity,
             )
-            rgb = self.render_engine_tensor(
+            frame = self.render_engine_pixels(
                 self.active_engine, grids, t, parameters
             )
         else:
@@ -1499,7 +1557,7 @@ class CUDAPerlinMandalaStudio:
                     parameters,
                     audio_reactivity,
                 )
-                rgb = self.render_engine_tensor(
+                frame = self.render_engine_pixels(
                     self.active_engine, grids, t, parameters
                 )
             else:
@@ -1519,29 +1577,36 @@ class CUDAPerlinMandalaStudio:
                     target_parameters,
                     audio_reactivity,
                 )
-                source_rgb = self.render_engine_tensor(
+                source_frame = self.render_engine_pixels(
                     source_engine, grids, t, source_parameters
                 )
-                target_rgb = self.render_engine_tensor(
+                target_frame = self.render_engine_pixels(
                     target_engine, grids, t, target_parameters
                 )
-                height, width = source_rgb.shape[:2]
-                mask_key = (height, width)
-                dissolve_order = transition["dissolve_masks"].get(mask_key)
-                if dissolve_order is None:
-                    dissolve_order = functional.interpolate(
-                        transition["dissolve_order"][None, None],
-                        size=mask_key,
-                        mode="nearest",
-                    )[0, 0]
-                    transition["dissolve_masks"][mask_key] = dissolve_order
-                rgb = torch.where(
-                    dissolve_order.unsqueeze(-1) < progress,
-                    target_rgb,
-                    source_rgb,
+                dissolve_order = self.get_dissolve_order(
+                    transition, *source_frame.shape[:2]
+                )
+                frame = np.where(
+                    dissolve_order[..., None] < progress,
+                    target_frame,
+                    source_frame,
                 )
 
-        return (rgb.clamp(0.0, 1.0) * 255).byte().cpu().numpy()
+        return frame
+
+    def get_dissolve_order(self, transition, height, width):
+        """Return the progress at which each pixel switches to the new scene.
+
+        Scales the transition's random values to the frame size (nearest
+        neighbour) and caches the result for its other frames.
+        """
+        masks = transition["dissolve_masks"]
+        if (height, width) not in masks:
+            order = transition["dissolve_order"]
+            rows = np.arange(height) * order.shape[0] // height
+            columns = np.arange(width) * order.shape[1] // width
+            masks[height, width] = order[rows[:, None], columns]
+        return masks[height, width]
 
     def apply_audio_reactivity(self, parameters, audio_reactivity):
         if audio_reactivity is None:
@@ -1579,7 +1644,7 @@ class CUDAPerlinMandalaStudio:
         return [
             index
             for index, preset in enumerate(self.favorite_presets)
-            if preset is not None
+            if preset is not None and self.is_scene_available(preset["scene"])
         ]
 
     def play_audio(self):
@@ -1883,39 +1948,34 @@ class CUDAPerlinMandalaStudio:
         required_samples = (
             (frame_count - 1) * samples_per_frame + fft_window
         )
-        audio_tensor = torch.from_numpy(audio_samples).to(self.device)
-        if audio_tensor.numel() < required_samples:
-            audio_tensor = functional.pad(
-                audio_tensor,
-                (0, required_samples - audio_tensor.numel()),
+        if audio_samples.size < required_samples:
+            audio_samples = np.pad(
+                audio_samples, (0, required_samples - audio_samples.size)
             )
 
-        window = torch.hann_window(fft_window, device=self.device)
-        offsets = torch.arange(fft_window, device=self.device)
+        offsets = np.arange(fft_window)
+        # periodic Hann window (np.hanning is the symmetric one)
+        window = (
+            0.5 - 0.5 * np.cos(2.0 * np.pi * offsets / fft_window)
+        ).astype(np.float32)
         raw_bass = []
         raw_treble = []
         for batch_start in range(0, frame_count, 256):
             batch_end = min(batch_start + 256, frame_count)
-            frame_starts = (
-                torch.arange(batch_start, batch_end, device=self.device)
-                * samples_per_frame
-            )
-            chunks = audio_tensor[frame_starts[:, None] + offsets[None, :]]
-            magnitudes = torch.abs(
-                torch.fft.rfft(chunks * window, dim=1)
-            )
+            frame_starts = np.arange(batch_start, batch_end) * samples_per_frame
+            chunks = audio_samples[frame_starts[:, None] + offsets]
+            magnitudes = np.abs(np.fft.rfft(chunks * window, axis=1))
             raw_bass.append(
-                magnitudes[:, 2:14].mean(dim=1).mul(1.2 * 0.08).clamp(max=2.0)
+                np.minimum(magnitudes[:, 2:14].mean(axis=1) * 1.2 * 0.08, 2.0)
             )
             raw_treble.append(
-                magnitudes[:, 90:450]
-                .mean(dim=1)
-                .mul(1.2 * 0.35)
-                .clamp(max=2.0)
+                np.minimum(
+                    magnitudes[:, 90:450].mean(axis=1) * 1.2 * 0.35, 2.0
+                )
             )
 
-        bass_values = torch.cat(raw_bass).cpu().tolist()
-        treble_values = torch.cat(raw_treble).cpu().tolist()
+        bass_values = np.concatenate(raw_bass).tolist()
+        treble_values = np.concatenate(raw_treble).tolist()
         bass = []
         treble = []
         smooth_bass = 0.0
@@ -1953,8 +2013,24 @@ class CUDAPerlinMandalaStudio:
             lfo_time, max(progress, 0.0)
         )
 
-    @torch.no_grad()
+    def render_engine_pixels(self, engine, grids, t, parameters):
+        """Render one scene as an 8 bit RGB array (height, width, 3)."""
+        if (
+            self.opengl_renderer is not None
+            and engine < len(PROCEDURAL_SCENE_NAMES)
+        ):
+            # already 8 bit, no detour through a tensor
+            return self.opengl_renderer.render(engine, *grids, t, parameters)
+        rgb = self.render_engine_tensor(engine, grids, t, parameters)
+        return (rgb.clamp(0.0, 1.0) * 255).byte().cpu().numpy()
+
     def render_engine_tensor(self, engine, grids, t, parameters):
+        """Render one scene as a float tensor (height, width, 3), 0 to 1.
+
+        `grids` comes from create_coordinate_grids. Needs PyTorch, also when
+        OpenGL renders the procedural scene that a style is applied to.
+        A change to a procedural scene also belongs into opengl_renderer.py.
+        """
         if engine >= len(PROCEDURAL_SCENE_NAMES):
             style_index, base_engine = SCENE_STYLE_CONFIGS[
                 engine - len(PROCEDURAL_SCENE_NAMES)
@@ -1967,6 +2043,10 @@ class CUDAPerlinMandalaStudio:
                 return content
             styled = self.apply_style_model(content, style_index)
             return content * (1.0 - strength) + styled * strength
+
+        if self.opengl_renderer is not None:
+            pixels = self.opengl_renderer.render(engine, *grids, t, parameters)
+            return torch.from_numpy(pixels).to(self.device) / 255.0
 
         x_grid, y_grid, r_grid, theta_grid = grids
         petals = parameters["petals"]
@@ -2141,7 +2221,6 @@ class CUDAPerlinMandalaStudio:
 
         return rgb.clamp(0.0, 1.0)
 
-    @torch.no_grad()
     def apply_style_model(self, content, style_index):
         style_input = content.permute(2, 0, 1).unsqueeze(0) * 255.0
         return (
@@ -2292,7 +2371,7 @@ class CUDAPerlinMandalaStudio:
         finally:
             if grids is not None:
                 del grids
-                torch.cuda.empty_cache()
+                self.release_gpu_cache()
             self.take_picture_button.configure(
                 text="Take Picture (.png)",
                 bg="#3399ff",
@@ -2401,7 +2480,7 @@ class CUDAPerlinMandalaStudio:
             writer.close()
             writer = None
             del grids
-            torch.cuda.empty_cache()
+            self.release_gpu_cache()
             messagebox.showinfo(
                 "Export Complete",
                 f"Saved video:\n{output_path}",
@@ -2549,7 +2628,7 @@ class CUDAPerlinMandalaStudio:
                 writer = None
                 del grids
                 grids = None
-                torch.cuda.empty_cache()
+                self.release_gpu_cache()
 
                 with tempfile.NamedTemporaryFile(
                     prefix="mandala_audio_export_",
@@ -2625,7 +2704,7 @@ class CUDAPerlinMandalaStudio:
                 writer.close()
             if grids is not None:
                 del grids
-                torch.cuda.empty_cache()
+                self.release_gpu_cache()
             if mux_temporary_path is not None:
                 try:
                     mux_temporary_path.unlink(missing_ok=True)
