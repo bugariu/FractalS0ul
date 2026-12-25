@@ -5,6 +5,7 @@ import json
 import math
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1820,6 +1821,9 @@ class CUDAPerlinMandalaStudio:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            # Ctrl+C and a closed terminal must not reach the player: the app
+            # stops it itself and would report its end as an error
+            start_new_session=True,
         )
 
     def stop_audio_player(self):
@@ -3046,7 +3050,30 @@ class CUDAPerlinMandalaStudio:
             self.finish_export()
 
 
+def close_on_signals(app):
+    """Close the app normally on Ctrl+C, kill and a closed terminal.
+
+    Without this, the temporary WAV file is left behind and an external audio
+    player can keep playing. The handler only queues the closing, because a
+    signal can arrive in the middle of any code, for example an export. A
+    second signal ends the app at once, in case it does not get to closing.
+    Signals that the parent process ignores (nohup) stay ignored.
+    """
+    def handle_signal(signal_number, _frame):
+        signal.signal(signal_number, signal.SIG_DFL)
+        app.root.after(0, app.close_application)
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        signal_number = getattr(signal, name, None)  # Windows has no SIGHUP
+        if (
+            signal_number is not None
+            and signal.getsignal(signal_number) != signal.SIG_IGN
+        ):
+            signal.signal(signal_number, handle_signal)
+
+
 if __name__ == "__main__":
     root = tk.Tk()
     app = CUDAPerlinMandalaStudio(root)
+    close_on_signals(app)
     root.mainloop()
