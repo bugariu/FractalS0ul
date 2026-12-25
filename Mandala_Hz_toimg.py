@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog
 
 import imageio
 import imageio_ffmpeg
@@ -50,6 +50,7 @@ SCENE_BUTTON_COLUMNS = 4
 FAVORITE_PRESET_COUNT = 10
 EXPORT_DIRECTORY_NAME = "FractalS0ul"  # subfolder of the pictures folder
 WINDOWS_PICTURES_FOLDER_ID = "33E28130-4E1E-4676-835A-98395C3BC3BB"  # FOLDERID_Pictures
+WINDOWS_UI_FONT_FAMILY = "Segoe UI"
 SCENE_TRANSITION_SECONDS = 1.0
 LFO_RATE_HZ = 0.1
 EXPORT_FPS = 30  # frame rate of exported videos; the preview aims at it too
@@ -199,11 +200,25 @@ def get_default_export_directory():
     return pictures_directory / EXPORT_DIRECTORY_NAME
 
 
+def get_ui_font_family():
+    """Return the font family for all labels and buttons of the GUI.
+
+    Windows uses "Segoe UI". It is usually missing on other platforms, where
+    Tk would silently substitute some other font, so use the family of Tk's
+    own default font there. Needs an existing Tk root window; raises
+    RuntimeError without one.
+    """
+    if sys.platform == "win32":
+        return WINDOWS_UI_FONT_FAMILY
+    return tkfont.nametofont("TkDefaultFont").actual("family")
+
+
 class CUDAPerlinMandalaStudio:
     def __init__(self, root):
         self.root = root
         self.root.title("CUDA Perlin & Mandala Studio")
         self.root.configure(bg="#141414")
+        self.ui_font_family = get_ui_font_family()
 
         self.select_renderer()
         self.style_models = (
@@ -291,7 +306,7 @@ class CUDAPerlinMandalaStudio:
             text=f"Scene: {SCENE_NAMES[0]}",
             bg="#141414",
             fg="#00ffcc",
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font_family, 10, "bold"),
         )
         self.scene_label.pack(anchor="w", padx=6, pady=(0, 3))
         scene_buttons_frame = tk.Frame(scene_row, bg="#141414")
@@ -304,7 +319,7 @@ class CUDAPerlinMandalaStudio:
                 command=lambda selected=scene_index: self.request_engine_switch(
                     selected
                 ),
-                font=("Segoe UI", 9, "bold"),
+                font=(self.ui_font_family, 9, "bold"),
                 width=25,
                 padx=8,
                 pady=4,
@@ -332,13 +347,13 @@ class CUDAPerlinMandalaStudio:
             text="Favorite Presets",
             bg="#141414",
             fg="#00ffcc",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
         ).pack(side="left", padx=6)
         self.save_favorite_button = tk.Button(
             favorites_header,
             text="Save Current to Favorite...",
             command=self.save_favorite_preset,
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=10,
             pady=3,
             relief="flat",
@@ -354,7 +369,7 @@ class CUDAPerlinMandalaStudio:
                 command=lambda selected=favorite_index: self.load_favorite_preset(
                     selected
                 ),
-                font=("Segoe UI", 8, "bold"),
+                font=(self.ui_font_family, 8, "bold"),
                 padx=4,
                 pady=3,
                 relief="flat",
@@ -378,7 +393,7 @@ class CUDAPerlinMandalaStudio:
             audio_row,
             text="Browse Audio File...",
             command=self.browse_audio_file,
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=10,
             pady=3,
             relief="flat",
@@ -445,7 +460,7 @@ class CUDAPerlinMandalaStudio:
             audio_row,
             text="Play",
             command=self.play_audio,
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=8,
             pady=3,
             relief="flat",
@@ -457,7 +472,7 @@ class CUDAPerlinMandalaStudio:
             audio_row,
             text="Stop",
             command=self.stop_audio,
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=8,
             pady=3,
             relief="flat",
@@ -471,7 +486,7 @@ class CUDAPerlinMandalaStudio:
             command=self.save_audio_video,
             bg="#8b5cf6",
             fg="#ffffff",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=10,
             pady=3,
             relief="flat",
@@ -575,7 +590,7 @@ class CUDAPerlinMandalaStudio:
             text="Export format:",
             bg="#141414",
             fg="#eeeeee",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
         ).pack(side="left", padx=(6, 12))
 
         self.export_format = "monitor"
@@ -604,7 +619,7 @@ class CUDAPerlinMandalaStudio:
             text="Export folder:",
             bg="#141414",
             fg="#eeeeee",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
         ).pack(side="left", padx=(6, 12))
         self.export_directory_button = tk.Button(
             export_directory_row,
@@ -612,7 +627,7 @@ class CUDAPerlinMandalaStudio:
             command=self.choose_export_directory,
             bg="#333333",
             fg="white",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=12,
             relief="flat",
             cursor="hand2",
@@ -626,7 +641,7 @@ class CUDAPerlinMandalaStudio:
             textvariable=self.export_directory_var,
             bg="#141414",
             fg="#aaaaaa",
-            font=("Segoe UI", 9),
+            font=(self.ui_font_family, 9),
         ).pack(side="left", padx=12)
 
         action_bar = tk.Frame(controls, bg="#141414")
@@ -636,13 +651,13 @@ class CUDAPerlinMandalaStudio:
             text=f"{self.device_label} | Audio: optional",
             bg="#141414",
             fg="#00ffcc",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
         ).pack(side="left", padx=10)
         tk.Button(
             action_bar,
             text="Show Preview",
             command=self.show_preview,
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=10,
             pady=4,
             relief="flat",
@@ -655,7 +670,7 @@ class CUDAPerlinMandalaStudio:
             state="normal" if torch is not None else "disabled",
             bg="#00a98f",
             fg="#ffffff",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=12,
             pady=4,
             relief="flat",
@@ -667,7 +682,7 @@ class CUDAPerlinMandalaStudio:
             command=self.show_model_examples,
             bg="#d3d3d3",
             fg="#202020",
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=12,
             pady=4,
             relief="flat",
@@ -683,7 +698,7 @@ class CUDAPerlinMandalaStudio:
             command=self.take_picture,
             bg="#3399ff",
             fg="white",
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font_family, 10, "bold"),
             padx=20,
             pady=6,
             relief="flat",
@@ -697,7 +712,7 @@ class CUDAPerlinMandalaStudio:
                 command=lambda seconds=duration: self.record_mp4(seconds),
                 bg="#ff3366",
                 fg="white",
-                font=("Segoe UI", 10, "bold"),
+                font=(self.ui_font_family, 10, "bold"),
                 padx=20,
                 pady=6,
                 relief="flat",
@@ -803,7 +818,6 @@ class CUDAPerlinMandalaStudio:
         window = tk.Toplevel(self.root)
         window.title("Fast Neural Style Model Examples")
         window.configure(bg="#141414")
-        window.geometry("900x850")
         window.protocol("WM_DELETE_WINDOW", self.close_model_examples)
         self.model_examples_window = window
         self.model_example_photos = []
@@ -813,7 +827,7 @@ class CUDAPerlinMandalaStudio:
             text="Pre-rendered examples: the same amber photo transformed by each scene model",
             bg="#141414",
             fg="#eeeeee",
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font_family, 10, "bold"),
             wraplength=850,
         ).pack(padx=12, pady=12)
 
@@ -846,7 +860,7 @@ class CUDAPerlinMandalaStudio:
                 text=f"{scene_name} model",
                 bg="#1e1e1e",
                 fg="#00ffcc",
-                font=("Segoe UI", 10, "bold"),
+                font=(self.ui_font_family, 10, "bold"),
             ).pack(pady=(0, 8))
         for index in range(2):
             examples.grid_columnconfigure(index, weight=1)
@@ -878,7 +892,7 @@ class CUDAPerlinMandalaStudio:
             text="Rendering current scene through each style model...",
             bg="#141414",
             fg="#eeeeee",
-            font=("Segoe UI", 10, "bold"),
+            font=(self.ui_font_family, 10, "bold"),
         )
         status.pack(padx=12, pady=12)
         window.update_idletasks()
@@ -932,7 +946,7 @@ class CUDAPerlinMandalaStudio:
                 text=scene_name,
                 bg="#1e1e1e",
                 fg="#00ffcc",
-                font=("Segoe UI", 9, "bold"),
+                font=(self.ui_font_family, 9, "bold"),
             ).pack(pady=(0, 6))
         for column in range(3):
             gallery.grid_columnconfigure(column, weight=1)
@@ -976,7 +990,7 @@ class CUDAPerlinMandalaStudio:
             command=lambda selected=format_name: self.select_export_format(
                 selected
             ),
-            font=("Segoe UI", 9, "bold"),
+            font=(self.ui_font_family, 9, "bold"),
             padx=10,
             pady=5,
             relief="flat",
