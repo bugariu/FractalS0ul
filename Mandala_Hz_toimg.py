@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 from datetime import datetime
 import json
@@ -9,6 +10,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from tkinter import ttk
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 
@@ -53,6 +55,7 @@ WINDOWS_PICTURES_FOLDER_ID = "33E28130-4E1E-4676-835A-98395C3BC3BB"  # FOLDERID_
 SCENE_TRANSITION_SECONDS = 1.0
 LFO_RATE_HZ = 0.1
 EXPORT_FPS = 30  # frame rate of exported videos; the preview aims at it too
+EXPORT_PROGRESS_INTERVAL_SECONDS = 0.1  # how often an export updates its dialog
 TIME_STEP_PER_FRAME_AND_SPEED = 0.0015  # animation time per export frame and unit of speed
 PREVIEW_MIN_DELAY_MS = 1  # shortest wait between preview frames, keeps Tk responsive
 LFO_PHASES = {
@@ -61,6 +64,111 @@ LFO_PHASES = {
     "color": 4.0 * math.pi / 3.0,
     "style": math.pi,
 }
+
+
+class ExportCancelled(Exception):
+    """Raised inside an export when the user has cancelled it."""
+
+
+class ExportProgressDialog:
+    """Modal window with the progress of a video export and a Cancel button.
+
+    Exports render on the Tk main thread, so they have to call update() after
+    every frame; this also keeps the windows responsive. The dialog grabs all
+    input: exports read the sliders and the active scene for every frame, so
+    nothing but Cancel may be used until the export has ended.
+    """
+
+    def __init__(self, parent, total_frames):
+        self.total_frames = total_frames
+        self.started_at = time.monotonic()
+        self.updated_at = self.started_at
+        self.cancelled = False
+
+        self.window = tk.Toplevel(parent)
+        self.window.title("Exporting Video")
+        self.window.configure(bg="#141414", padx=20, pady=16)
+        self.window.resizable(False, False)
+        self.window.transient(parent)
+        self.window.protocol("WM_DELETE_WINDOW", self.cancel)
+
+        self.status_var = tk.StringVar()
+        tk.Label(
+            self.window,
+            textvariable=self.status_var,
+            bg="#141414",
+            fg="#eeeeee",
+            width=52,
+        ).pack()
+        self.progress_bar = ttk.Progressbar(
+            self.window,
+            maximum=total_frames,
+            length=400,
+        )
+        self.progress_bar.pack(pady=12)
+        self.cancel_button = tk.Button(
+            self.window,
+            text="Cancel",
+            command=self.cancel,
+            bg="#555555",
+            fg="white",
+            padx=16,
+            pady=5,
+            relief="flat",
+        )
+        self.cancel_button.pack()
+
+        self.show_frame_count(0)
+        # a window can only grab the input once it is visible
+        self.window.wait_visibility()
+        self.window.grab_set()
+        self.window.focus_set()
+
+    def show_frame_count(self, frames_done):
+        """Show the number of rendered frames, elapsed and remaining time."""
+        elapsed = time.monotonic() - self.started_at
+        text = (
+            f"Frame {frames_done} of {self.total_frames}"
+            f" - elapsed {format_track_length(elapsed)}"
+        )
+        if frames_done > 0:
+            remaining = (
+                elapsed / frames_done * (self.total_frames - frames_done)
+            )
+            text += f", about {format_track_length(remaining)} left"
+        self.status_var.set(text)
+        self.progress_bar.configure(value=frames_done)
+
+    def update(self, frames_done):
+        """Report the number of rendered frames and process user input.
+
+        Does nothing if the last update was only a moment ago, so fast
+        exports are not slowed down. Raises ExportCancelled if the user has
+        cancelled the export.
+        """
+        now = time.monotonic()
+        if now - self.updated_at < EXPORT_PROGRESS_INTERVAL_SECONDS:
+            return
+        self.updated_at = now
+        self.show_frame_count(frames_done)
+        self.process_events()
+
+    def process_events(self):
+        """Process user input; raise ExportCancelled if it was a cancel."""
+        self.window.update()
+        if self.cancelled:
+            raise ExportCancelled
+
+    def cancel(self):
+        """Ask the export to stop; it does so at its next update."""
+        self.cancelled = True
+        self.status_var.set("Cancelling...")
+        self.cancel_button.configure(state="disabled")
+
+    def close(self):
+        """Close the dialog and give the input back to the other windows."""
+        self.window.grab_release()
+        self.window.destroy()
 
 
 def estimate_audio_bpm(audio_samples, sample_rate):
@@ -235,6 +343,8 @@ class CUDAPerlinMandalaStudio:
         self.time_step = 0.0
         self.lfo_start_time = time.monotonic()
         self.is_recording = False
+        self.export_progress = None  # dialog of the running video export
+        self.close_after_export = False
         # monotonic time of the last preview frame; None restarts the preview clock
         self.preview_frame_time = None
         self.active_engine = 0
@@ -1728,6 +1838,13 @@ class CUDAPerlinMandalaStudio:
             )
 
     def close_application(self):
+        """Close the app; a running export is ended first."""
+        if self.is_recording:
+            # the export is still on the call stack, finish_export() closes
+            self.close_after_export = True
+            if self.export_progress is not None:
+                self.export_progress.cancel()
+            return
         self.stop_audio()
         if (
             self.audio_playback_path is not None
@@ -2233,9 +2350,9 @@ class CUDAPerlinMandalaStudio:
     def set_recording(self, recording):
         """Mark an export as running or finished and pause the preview clock.
 
-        The preview does not render while an export blocks the main loop, so
-        the next preview frame restarts its clock instead of jumping ahead by
-        the export's duration.
+        The preview does not render while an export is running, so the next
+        preview frame restarts its clock instead of jumping ahead by the
+        export's duration.
         """
         self.is_recording = recording
         self.preview_frame_time = None
@@ -2376,8 +2493,7 @@ class CUDAPerlinMandalaStudio:
                 text="Take Picture (.png)",
                 bg="#3399ff",
             )
-            self.set_export_controls_enabled(True)
-            self.set_recording(False)
+            self.finish_export()
 
     def set_export_controls_enabled(self, enabled):
         if not enabled and self.audio_playback_started_at is not None:
@@ -2433,6 +2549,84 @@ class CUDAPerlinMandalaStudio:
                 )
             )
 
+    def open_export_progress(self, total_frames):
+        """Open the progress dialog of a video export."""
+        self.export_progress = ExportProgressDialog(self.root, total_frames)
+        if self.close_after_export:
+            # the app was closed while the dialog was opening
+            self.export_progress.cancel()
+
+    def close_export_progress(self):
+        """Close the progress dialog, if it is open."""
+        if self.export_progress is not None:
+            self.export_progress.close()
+            self.export_progress = None
+
+    def finish_export(self):
+        """Make the app usable again after an export, however it ended.
+
+        Closes the app if the user asked for that during the export.
+        """
+        self.close_export_progress()
+        self.set_export_controls_enabled(True)
+        self.set_recording(False)
+        if self.close_after_export:
+            self.root.after_idle(self.close_application)
+
+    def run_cancellable_ffmpeg(self, command):
+        """Run FFmpeg while the progress dialog stays responsive.
+
+        Returns the exit code and the error output. If the user cancels, it
+        stops FFmpeg and raises ExportCancelled.
+        """
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            try:
+                while True:
+                    try:
+                        _, error_output = process.communicate(
+                            timeout=EXPORT_PROGRESS_INTERVAL_SECONDS
+                        )
+                        return process.returncode, error_output
+                    except subprocess.TimeoutExpired:
+                        self.export_progress.process_events()
+            except BaseException:
+                process.kill()
+                raise
+
+    def check_video_file(self, video_path):
+        """Raise RuntimeError if a video file was not written completely.
+
+        The imageio writer does not report errors of FFmpeg while it finishes
+        a file, for example when the disk is full. FFmpeg writes the index of
+        an MP4 file last, so a file that it can open is complete. This only
+        reads the file, it does not decode the video.
+        """
+        return_code, error_output = self.run_cancellable_ffmpeg(
+            [
+                imageio_ffmpeg.get_ffmpeg_exe(),
+                "-v",
+                "error",
+                "-i",
+                str(video_path),
+                "-c",
+                "copy",
+                "-f",
+                "null",
+                "-",
+            ]
+        )
+        if return_code != 0:
+            raise RuntimeError(
+                "The video could not be saved completely. "
+                f"Is the disk full?\n{error_output.strip()[-2000:]}"
+            )
+
     def record_mp4(self, duration_seconds):
         if duration_seconds not in (5, 30, 59):
             raise ValueError("Export duration must be 5, 30, or 59 seconds.")
@@ -2448,7 +2642,8 @@ class CUDAPerlinMandalaStudio:
         self.set_export_controls_enabled(False)
         self.root.update()
 
-        writer = None
+        grids = None
+        temporary_path = None
         try:
             fps = EXPORT_FPS
             total_frames = fps * duration_seconds
@@ -2459,44 +2654,58 @@ class CUDAPerlinMandalaStudio:
                 f"{duration_seconds}s_{timestamp}.mp4"
             )
             output_path = self.get_export_directory() / filename
-            writer = imageio.get_writer(
-                str(output_path),
-                fps=fps,
-                macro_block_size=1,
-            )
+            # a cancelled or failed export must not look like a finished one
+            temporary_path = output_path.with_suffix(".part.mp4")
+            self.open_export_progress(total_frames)
             sim_t = self.time_step
             sim_lfo_time = time.monotonic() - self.lfo_start_time
 
-            for _ in range(total_frames):
-                writer.append_data(
-                    self.render_cuda_frame(grids, sim_t, sim_lfo_time)
+            with contextlib.closing(
+                imageio.get_writer(
+                    str(temporary_path),
+                    fps=fps,
+                    macro_block_size=1,
                 )
-                speed = self.get_active_engine_parameters(sim_lfo_time)[
-                    "speed"
-                ]
-                sim_t += speed * TIME_STEP_PER_FRAME_AND_SPEED
-                sim_lfo_time += 1.0 / fps
+            ) as writer:
+                for frame_index in range(total_frames):
+                    writer.append_data(
+                        self.render_cuda_frame(grids, sim_t, sim_lfo_time)
+                    )
+                    speed = self.get_active_engine_parameters(sim_lfo_time)[
+                        "speed"
+                    ]
+                    sim_t += speed * TIME_STEP_PER_FRAME_AND_SPEED
+                    sim_lfo_time += 1.0 / fps
+                    self.export_progress.update(frame_index + 1)
 
-            writer.close()
-            writer = None
-            del grids
-            self.release_gpu_cache()
+            self.check_video_file(temporary_path)
+            temporary_path.replace(output_path)
+            temporary_path = None
+            self.close_export_progress()
             messagebox.showinfo(
                 "Export Complete",
                 f"Saved video:\n{output_path}",
             )
+        except ExportCancelled:
+            pass  # the cleanup below is all there is to do
         except Exception as error:
+            self.close_export_progress()
             messagebox.showerror("Export Failed", str(error))
         finally:
-            if writer is not None:
-                writer.close()
+            if grids is not None:
+                del grids
+                self.release_gpu_cache()
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             for button, duration in zip(self.export_buttons, (5, 30, 59)):
                 button.configure(
                     text=f"Save {duration}s Segment",
                     bg="#ff3366",
                 )
-            self.set_export_controls_enabled(True)
-            self.set_recording(False)
+            self.finish_export()
 
     def save_audio_video(self):
         if self.audio_file_path is None or self.audio_samples is None:
@@ -2551,7 +2760,6 @@ class CUDAPerlinMandalaStudio:
         self.set_export_controls_enabled(False)
         self.root.update()
 
-        writer = None
         grids = None
         mux_temporary_path = None
         try:
@@ -2574,16 +2782,12 @@ class CUDAPerlinMandalaStudio:
             output_directory = self.get_export_directory()
             output_path = output_directory / output_name
             mux_temporary_path = None
+            self.open_export_progress(total_frames)
             with tempfile.TemporaryDirectory(
                 prefix="mandala_audio_video_"
             ) as temporary_directory:
                 silent_video_path = (
                     Path(temporary_directory) / "silent_video.mp4"
-                )
-                writer = imageio.get_writer(
-                    str(silent_video_path),
-                    fps=fps,
-                    macro_block_size=1,
                 )
                 sim_t = self.time_step
                 sim_lfo_time = time.monotonic() - self.lfo_start_time
@@ -2593,39 +2797,47 @@ class CUDAPerlinMandalaStudio:
                     seconds_per_bar * interval_bars * 0.2,
                 )
 
-                for frame_index in range(total_frames):
-                    bar_index = int(frame_index / (fps * seconds_per_bar))
-                    preset_interval = bar_index // interval_bars
-                    if preset_interval != current_bar:
-                        favorite_index = favorite_slots[
-                            preset_interval % len(favorite_slots)
-                        ]
-                        self.load_favorite_preset(
-                            favorite_index,
-                            transition_seconds=transition_seconds,
-                            transition_start_time=sim_lfo_time,
-                        )
-                        current_bar = preset_interval
-
-                    writer.append_data(
-                        self.render_cuda_frame(
-                            grids,
-                            sim_t,
-                            sim_lfo_time,
-                            audio_reactivity=(
-                                self.audio_bass_energies[frame_index],
-                                self.audio_treble_energies[frame_index],
-                            ),
-                        )
+                # close the file before its directory is removed: Windows
+                # cannot delete an open file
+                with contextlib.closing(
+                    imageio.get_writer(
+                        str(silent_video_path),
+                        fps=fps,
+                        macro_block_size=1,
                     )
-                    speed = self.get_active_engine_parameters(sim_lfo_time)[
-                        "speed"
-                    ]
-                    sim_t += speed * TIME_STEP_PER_FRAME_AND_SPEED
-                    sim_lfo_time += 1.0 / fps
+                ) as writer:
+                    for frame_index in range(total_frames):
+                        bar_index = int(frame_index / (fps * seconds_per_bar))
+                        preset_interval = bar_index // interval_bars
+                        if preset_interval != current_bar:
+                            favorite_index = favorite_slots[
+                                preset_interval % len(favorite_slots)
+                            ]
+                            self.load_favorite_preset(
+                                favorite_index,
+                                transition_seconds=transition_seconds,
+                                transition_start_time=sim_lfo_time,
+                            )
+                            current_bar = preset_interval
 
-                writer.close()
-                writer = None
+                        writer.append_data(
+                            self.render_cuda_frame(
+                                grids,
+                                sim_t,
+                                sim_lfo_time,
+                                audio_reactivity=(
+                                    self.audio_bass_energies[frame_index],
+                                    self.audio_treble_energies[frame_index],
+                                ),
+                            )
+                        )
+                        speed = self.get_active_engine_parameters(sim_lfo_time)[
+                            "speed"
+                        ]
+                        sim_t += speed * TIME_STEP_PER_FRAME_AND_SPEED
+                        sim_lfo_time += 1.0 / fps
+                        self.export_progress.update(frame_index + 1)
+
                 del grids
                 grids = None
                 self.release_gpu_cache()
@@ -2639,7 +2851,10 @@ class CUDAPerlinMandalaStudio:
                     mux_temporary_path = Path(mux_temporary_file.name)
                 mux_temporary_path.unlink()
 
-                ffmpeg_result = subprocess.run(
+                self.export_progress.status_var.set(
+                    "Adding the audio track..."
+                )
+                return_code, error_output = self.run_cancellable_ffmpeg(
                     [
                         imageio_ffmpeg.get_ffmpeg_exe(),
                         "-v",
@@ -2665,14 +2880,10 @@ class CUDAPerlinMandalaStudio:
                         "-movflags",
                         "+faststart",
                         str(mux_temporary_path),
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    check=False,
+                    ]
                 )
-                if ffmpeg_result.returncode != 0:
-                    details = ffmpeg_result.stderr.strip()
+                if return_code != 0:
+                    details = error_output.strip()
                     raise RuntimeError(
                         f"FFmpeg could not save the finished video to "
                         f"{output_path}.\n"
@@ -2682,6 +2893,7 @@ class CUDAPerlinMandalaStudio:
                 mux_temporary_path.replace(output_path)
                 mux_temporary_path = None
 
+            self.close_export_progress()
             self.audio_status_var.set(
                 f"{self.audio_file_path.name} - full-track render complete"
             )
@@ -2690,7 +2902,12 @@ class CUDAPerlinMandalaStudio:
                 f"Saved video with audio:\n{output_path}",
                 parent=self.root,
             )
+        except ExportCancelled:
+            self.audio_status_var.set(
+                f"{self.audio_file_path.name} - audio export cancelled"
+            )
         except (OSError, RuntimeError, ValueError) as error:
+            self.close_export_progress()
             self.audio_status_var.set(
                 f"{self.audio_file_path.name} - audio export failed"
             )
@@ -2700,8 +2917,6 @@ class CUDAPerlinMandalaStudio:
                 parent=self.root,
             )
         finally:
-            if writer is not None:
-                writer.close()
             if grids is not None:
                 del grids
                 self.release_gpu_cache()
@@ -2714,8 +2929,7 @@ class CUDAPerlinMandalaStudio:
                 text="Save Audio Video",
                 state="normal" if self.audio_file_path is not None else "disabled",
             )
-            self.set_export_controls_enabled(True)
-            self.set_recording(False)
+            self.finish_export()
 
 
 if __name__ == "__main__":
