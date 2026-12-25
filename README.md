@@ -42,7 +42,7 @@ FractalS0ul is a lightweight Python application that generates complex, real‑t
 | Python | 3.10+ | 3.11 |
 | Packages | `torch` (optional with OpenGL, see below), `moderngl`, `imageio`, `imageio‑ffmpeg`, `numpy`, `pillow` (see `requirements.txt`), `tkinter` | |
 
-> **Audio playback** works only on Windows via the `winsound` module.  Linux/macOS can still analyze audio and export audio‑video.  
+> **Audio playback** uses the built‑in `winsound` module on Windows and `afplay` on macOS.  On Linux it needs `paplay` (Debian/Ubuntu: `pulseaudio-utils`) or `ffplay` (`ffmpeg`).  Without a player you can still analyze audio and export audio‑video.  
 
 ---  
 
@@ -128,7 +128,7 @@ The app picks the first renderer that works; the status bar shows which one is i
 ## Audio  
 
 * **Analysis** – FFmpeg decodes the track to mono float32, then a short‑time Fourier transform (2048‑point) extracts bass (32–256 Hz) and treble (500–9000 Hz) envelopes.  
-* **Playback** – Windows only (via `winsound`).  The GUI allows you to edit BPM (30–300) and preset interval (1–256 bars).  
+* **Playback** – `winsound` on Windows, otherwise the first installed player of `afplay`, `paplay` and `ffplay`.  The GUI allows you to edit BPM (30–300) and preset interval (1–256 bars).  
 * **Preset carousel** – During a full‑track export, the program automatically steps through your favorite presets every *N* bars.  
 
 ---  

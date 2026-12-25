@@ -3,6 +3,7 @@ from datetime import datetime
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,14 @@ EXPORT_FILE_PREFIX = "fractals0ul"  # start of every export file name
 WINDOWS_PICTURES_FOLDER_ID = "33E28130-4E1E-4676-835A-98395C3BC3BB"  # FOLDERID_Pictures
 WINDOWS_UI_FONT_FAMILY = "Segoe UI"
 SCENE_TRANSITION_SECONDS = 1.0
+# Players for systems without winsound, in order of preference. The path of the
+# WAV file is appended to the command.
+AUDIO_PLAYER_COMMANDS = (
+    ("afplay",),  # part of macOS
+    ("paplay",),  # PulseAudio and PipeWire
+    ("ffplay", "-nodisp", "-autoexit", "-nostats", "-loglevel", "error"),
+)
+AUDIO_PLAYER_STOP_TIMEOUT_SECONDS = 1.0
 LFO_RATE_HZ = 0.1
 EXPORT_FPS = 30  # frame rate of exported videos; the preview aims at it too
 TIME_STEP_PER_FRAME_AND_SPEED = 0.0015  # animation time per export frame and unit of speed
@@ -114,6 +123,26 @@ def format_track_length(duration_seconds):
     if hours:
         return f"{hours}:{minutes:02d}:{seconds:02d}"
     return f"{minutes:02d}:{seconds:02d}"
+
+
+def find_audio_player_command():
+    """Return the command of the first installed audio player, or None.
+
+    Only needed where winsound does not exist (Linux, macOS). The players are
+    optional system programs; without one, audio playback is unavailable.
+    """
+    for command in AUDIO_PLAYER_COMMANDS:
+        if shutil.which(command[0]) is not None:
+            return command
+    return None
+
+
+AUDIO_PLAYER_COMMAND = (
+    find_audio_player_command() if winsound is None else None
+)
+AUDIO_PLAYBACK_AVAILABLE = (
+    winsound is not None or AUDIO_PLAYER_COMMAND is not None
+)
 
 
 def get_xdg_pictures_directory():
@@ -241,6 +270,7 @@ class CUDAPerlinMandalaStudio:
         self.audio_sample_rate = 44100
         self.audio_duration_seconds = 0.0
         self.audio_playback_path = None
+        self.audio_player_process = None  # only used without winsound
         self.audio_playback_started_at = None
         self.audio_playback_bpm = None
         self.audio_playback_interval = 1
@@ -1663,8 +1693,66 @@ class CUDAPerlinMandalaStudio:
             if preset is not None and self.is_scene_available(preset["scene"])
         ]
 
+    def start_audio_player(self):
+        """Start playing the converted WAV file in the background.
+
+        Uses winsound on Windows and an external player elsewhere. Raises
+        RuntimeError or OSError if the playback cannot be started.
+        """
+        if winsound is not None:
+            winsound.PlaySound(
+                str(self.audio_playback_path),
+                winsound.SND_FILENAME | winsound.SND_ASYNC,
+            )
+            return
+        self.audio_player_process = subprocess.Popen(
+            [*AUDIO_PLAYER_COMMAND, str(self.audio_playback_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+    def stop_audio_player(self):
+        """Stop the playback; does nothing if nothing is playing.
+
+        Raises RuntimeError if winsound cannot stop the sound.
+        """
+        if winsound is not None:
+            winsound.PlaySound(None, 0)
+            return
+        if self.audio_player_process is None:
+            return
+        process = self.audio_player_process
+        self.audio_player_process = None
+        process.terminate()
+        try:
+            # communicate() also reaps the process and closes its pipe
+            process.communicate(timeout=AUDIO_PLAYER_STOP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+
+    def get_audio_player_error(self):
+        """Return why the external player failed, or None if it did not.
+
+        A player can start and give up right away, for example when there is
+        no sound server. Always returns None with winsound.
+        """
+        process = self.audio_player_process
+        if process is None or process.poll() in (None, 0):
+            return None
+        details = process.stderr.read().decode(
+            "utf-8",
+            errors="replace",
+        ).strip()
+        return (
+            details[-1500:]
+            or f"{AUDIO_PLAYER_COMMAND[0]} exited with code "
+            f"{process.returncode}."
+        )
+
     def play_audio(self):
-        if self.audio_playback_path is None or winsound is None:
+        if self.audio_playback_path is None or not AUDIO_PLAYBACK_AVAILABLE:
             messagebox.showerror(
                 "Audio Playback Unavailable",
                 "Audio playback is not available on this system.",
@@ -1688,11 +1776,8 @@ class CUDAPerlinMandalaStudio:
 
         self.stop_audio()
         try:
-            winsound.PlaySound(
-                str(self.audio_playback_path),
-                winsound.SND_FILENAME | winsound.SND_ASYNC,
-            )
-        except RuntimeError as error:
+            self.start_audio_player()
+        except (OSError, RuntimeError) as error:
             messagebox.showerror(
                 "Audio Playback Failed",
                 str(error),
@@ -1713,15 +1798,14 @@ class CUDAPerlinMandalaStudio:
         )
 
     def stop_audio(self):
-        if winsound is not None:
-            try:
-                winsound.PlaySound(None, 0)
-            except RuntimeError as error:
-                messagebox.showerror(
-                    "Audio Stop Failed",
-                    str(error),
-                    parent=self.root,
-                )
+        try:
+            self.stop_audio_player()
+        except RuntimeError as error:
+            messagebox.showerror(
+                "Audio Stop Failed",
+                str(error),
+                parent=self.root,
+            )
         self.audio_playback_started_at = None
         self.audio_preview_bar_index = -1
         if self.play_audio_button is not None:
@@ -1729,7 +1813,7 @@ class CUDAPerlinMandalaStudio:
                 state=(
                     "normal"
                     if self.audio_playback_path is not None
-                    and winsound is not None
+                    and AUDIO_PLAYBACK_AVAILABLE
                     else "disabled"
                 )
             )
@@ -1762,9 +1846,23 @@ class CUDAPerlinMandalaStudio:
     def get_preview_audio_reactivity(self, lfo_time):
         if self.audio_playback_started_at is None:
             return None
+        player_error = self.get_audio_player_error()
+        if player_error is not None:
+            self.stop_audio()
+            messagebox.showerror(
+                "Audio Playback Failed",
+                player_error,
+                parent=self.root,
+            )
+            return None
         elapsed = time.monotonic() - self.audio_playback_started_at
         if elapsed >= self.audio_duration_seconds:
-            self.stop_audio()
+            # an external player starts with a delay; let it play to the end
+            if (
+                self.audio_player_process is None
+                or self.audio_player_process.poll() is not None
+            ):
+                self.stop_audio()
             return None
 
         frame_index = min(
@@ -1863,7 +1961,7 @@ class CUDAPerlinMandalaStudio:
                 frame_count,
                 30,
             )
-            if winsound is not None:
+            if AUDIO_PLAYBACK_AVAILABLE:
                 with tempfile.NamedTemporaryFile(
                     prefix="mandala_playback_",
                     suffix=".wav",
@@ -2435,7 +2533,7 @@ class CUDAPerlinMandalaStudio:
                     "normal"
                     if enabled
                     and self.audio_playback_path is not None
-                    and winsound is not None
+                    and AUDIO_PLAYBACK_AVAILABLE
                     and self.audio_playback_started_at is None
                     else "disabled"
                 )
