@@ -102,7 +102,7 @@ The app picks the first renderer that works; the status bar shows which one is i
 4. **Toggle LFOs** – click the *LFO* button next to a slider; the LED indicates active/inactive.  
 5. **Save presets** – use *Save Current to Favorite…* to store a full state. Load a preset by clicking its slot.  
 6. **Add audio** – click *Browse Audio File…*, choose a track.  Press *Play* to hear it while the preview reacts.  
-7. **Export** – choose export format (monitor / phone / 4K) and, if needed, another export folder with *Change...*, then click *Take Picture*, *Save 5 s*, *Save 30 s*, *Save 59 s*, or *Save Audio Video*.  
+7. **Export** – choose export format (monitor / phone / 4K) and, if needed, another export folder with *Change...*, then click *Take Picture*, *Save 5 s*, *Save 30 s*, *Save 59 s*, or *Save Audio Video*.  Video exports show their progress and can be cancelled; a cancelled or failed export leaves no file behind.  
 8. **Preview window** – double‑click the preview canvas to toggle fullscreen; *Show Preview* brings it back.  
 
 ---  
