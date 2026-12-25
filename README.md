@@ -142,7 +142,7 @@ The app picks the first renderer that works; the status bar shows which one is i
 | **Audio‑video** | Monitor / Phone / 4K | 30 fps | Full track, audio muxed with FFmpeg |
 
 Export files are saved to a `FractalS0ul` folder in your pictures directory (Windows: your *Pictures* folder, also when it is redirected, e.g. to OneDrive; Linux: the XDG pictures directory, e.g. `~/Bilder/FractalS0ul`; otherwise `~/Pictures/FractalS0ul`), created on first export. Use *Change...* next to *Export folder* to pick another folder; the choice is kept until the app is closed. Files get names like  
-`cuda_perlin_mandala_monitor_1920x1080_20240612_153045.png`.  
+`fractals0ul_monitor_1920x1080_20240612_153045.png`.  
 
 ---  
 
