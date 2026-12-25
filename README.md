@@ -6,7 +6,7 @@
 
 ## Overview  
 
-FractalS0ul is a lightweight Python application that generates complex, real‑time 2‑D patterns on a CUDA‑enabled GPU.  It blends procedural graphics (Mandala, Perlin‑Noise, Cymatics) with optional neural‑style transfer, low‑frequency oscillators (LFOs), and audio‑reactive modulation.  The resulting visuals can be exported as PNG, short MP4 clips, or full‑track audio‑video movies.  
+FractalS0ul is a lightweight Python application that generates complex, real‑time 2‑D patterns on the GPU, with CUDA or OpenGL (or, much more slowly, on the CPU).  It blends procedural graphics (Mandala, Perlin‑Noise, Cymatics) with optional neural‑style transfer, low‑frequency oscillators (LFOs), and audio‑reactive modulation.  The resulting visuals can be exported as PNG, short MP4 clips, or full‑track audio‑video movies.  
 
 > The project was originally called **CUDA‑Perlin‑Mandala Studio** and is now released under the name **FractalS0ul**.  
 
@@ -36,11 +36,11 @@ FractalS0ul is a lightweight Python application that generates complex, real‑t
 | Component | Minimum | Recommended |
 |-----------|---------|-------------|
 | CPU | 64‑bit, 2 GHz | 4+ cores |
-| GPU | NVIDIA 3rd‑gen (CUDA 11+) | RTX 3070 / A100 |
-| CUDA | 11.8 | 12.x (if supported) |
+| GPU | none (renders on the CPU, much slower) | NVIDIA RTX 3070 / A100; any GPU with OpenGL 3.3 for the procedural scenes |
+| CUDA | 11.8 (with an NVIDIA GPU) | 12.x (if supported) |
 | OS | Windows 10+, macOS 11+, Ubuntu 20.04+ | |
 | Python | 3.10+ | 3.11 |
-| Packages | `torch`, `imageio`, `imageio‑ffmpeg`, `numpy`, `pillow` (see `requirements.txt`), `tkinter` | |
+| Packages | `torch` (optional with OpenGL, see below), `moderngl`, `imageio`, `imageio‑ffmpeg`, `numpy`, `pillow` (see `requirements.txt`), `tkinter` | |
 
 > **Audio playback** works only on Windows via the `winsound` module.  Linux/macOS can still analyze audio and export audio‑video.  
 
@@ -62,14 +62,14 @@ pip install -r requirements.txt
 # Linux: tkinter is a separate system package, e.g. on Debian/Ubuntu:
 #   sudo apt install python3-tk
 
-# 4. Verify CUDA
-python -c "import torch; print('CUDA?', torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+# 4. Check whether PyTorch sees a CUDA GPU
+python -c "import torch; print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No CUDA GPU, the app will use OpenGL or the CPU')"
 
 # 5. Run the demo
 python Mandala_Hz_toimg.py
 ```
 
-> If you see `CUDA is not available`, reinstall PyTorch with a CUDA‑enabled wheel that matches your GPU’s driver.  
+> If step 4 reports no CUDA GPU although you have an NVIDIA GPU, reinstall PyTorch with a CUDA‑enabled wheel that matches your GPU’s driver.  
 
 ```bash
 pip uninstall torch
@@ -84,7 +84,13 @@ pip install torch --index-url https://download.pytorch.org/whl/cu126
 pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
 ```
 
-> The app itself still requires CUDA at the moment (see [issue #5](https://github.com/andreikiss/FractalS0ul/issues/5)).  
+The app picks the first renderer that works; the status bar shows which one is in use:
+
+1. **CUDA** (PyTorch) renders everything.
+2. **OpenGL 3.3+** (AMD, Intel, NVIDIA) renders *Mandala*, *Perlin Noise* and *Cymatics*. The style models still run on the CPU, which is much slower.
+3. **CPU** (PyTorch) renders everything, much slower.
+
+> With OpenGL, PyTorch is optional: leave out `torch` when installing the packages, and only the style scenes and *Compare Styles on Scene* are disabled.  
 
 ---  
 
@@ -144,7 +150,7 @@ Export files are saved to a `FractalS0ul` folder in your pictures directory (Win
 
 | What to add | Where |
 |-------------|-------|
-| **New procedural engine** | Add to `PROCEDURAL_SCENE_NAMES`; implement logic in `render_engine_tensor`. |
+| **New procedural engine** | Add to `PROCEDURAL_SCENE_NAMES`; implement logic in `render_engine_tensor` (PyTorch) and as a shader in `opengl_renderer.py` (`SCENE_SHADERS`). |
 | **New style model** | Drop the `.pth` file into `fast_neural_style/saved_models/`; add an entry to `STYLE_SCENES`. |
 | **New LFO** | Update `LFO_RATE_HZ`/`LFO_PHASES`; UI will auto‑detect. |
 | **Custom audio analysis** | Replace `analyze_audio_samples` with your own algorithm. |
